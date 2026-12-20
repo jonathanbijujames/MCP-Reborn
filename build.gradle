@@ -216,3 +216,33 @@ idea.project.settings {
         }
     }
 }
+
+def originalBlocksSource = file('src/main/java/net/minecraft/world/level/block/Blocks.java')
+def cactusSourceRoot = layout.buildDirectory.dir('generated/cactus-tree')
+def generatedBlocksSource = cactusSourceRoot.map { it.file('net/minecraft/world/level/block/Blocks.java') }
+
+sourceSets.main.java {
+    srcDir('custom-src')
+    srcDir(cactusSourceRoot)
+    exclude { details -> details.file == originalBlocksSource }
+}
+
+tasks.register('prepareTreeCactus') {
+    mustRunAfter tasks.named('extractMapped')
+    inputs.file(originalBlocksSource)
+    outputs.file(generatedBlocksSource)
+    doLast {
+        def source = originalBlocksSource.getText('UTF-8')
+            .replace('SpreadingTerracottaBlock::create', '(var0, p) -> new Block(p)')
+        if (!source.contains('CactusBlock::new')) {
+            throw new GradleException('Cactus registration was not found in Blocks.java.')
+        }
+        def output = generatedBlocksSource.get().asFile
+        output.parentFile.mkdirs()
+        output.setText(source.replace('CactusBlock::new', 'TreeCactusBlock::new'), 'UTF-8')
+    }
+}
+
+tasks.named('compileJava') {
+    dependsOn tasks.named('prepareTreeCactus')
+}
