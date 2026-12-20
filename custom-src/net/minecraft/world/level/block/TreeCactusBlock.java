@@ -75,13 +75,11 @@ public final class TreeCactusBlock extends CactusBlock implements BonemealableBl
             level.setBlockAndUpdate(segment.getKey(), segment.getValue());
         }
 
-        BlockState leaves = Blocks.ACACIA_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true);
-        for (BlockPos tip : plan.tips()) {
-            for (Direction direction : DIRECTIONS) {
-                placeInAir(level, tip.relative(direction), leaves);
-                placeInAir(level, tip.below().relative(direction), leaves);
-            }
-            placeInAir(level, tip.above(), Blocks.CACTUS_FLOWER.defaultBlockState());
+        for (Canopy canopy : plan.canopies()) {
+            placeInAir(level, canopy.tip().above(), Blocks.CACTUS_FLOWER.defaultBlockState());
+        }
+        for (Canopy canopy : plan.canopies()) {
+            growCanopy(level, canopy);
         }
     }
 
@@ -99,25 +97,45 @@ public final class TreeCactusBlock extends CactusBlock implements BonemealableBl
             oldHeight++;
         }
 
-        int height = Math.max(oldHeight + 2, 7 + Math.floorMod(root.getX() + root.getZ(), 2));
+        int height = Math.max(oldHeight + 2, 20 + Math.floorMod(root.getX() + root.getZ(), 5));
         int firstDirection = Math.floorMod(root.getX() * 31 + root.getZ(), DIRECTIONS.length);
         Map<BlockPos, BlockState> segments = new LinkedHashMap<>();
-        List<BlockPos> tips = new ArrayList<>();
+        List<Canopy> canopies = new ArrayList<>();
 
         for (int index = 0; index < height; index++) {
             segments.put(root.above(index), treeState(Direction.DOWN));
         }
-        tips.add(root.above(height - 1));
+        // A broad, stepped base tapers into the central spire.
+        for (int y = 0; y < height / 2; y++) {
+            BlockPos center = root.above(y);
+            for (Direction direction : DIRECTIONS) {
+                BlockPos side = center.relative(direction);
+                segments.put(side, treeState(direction.getOpposite()));
+                if (y < 5) {
+                    Direction clockwise = direction.getClockWise();
+                    segments.put(side.relative(clockwise), treeState(clockwise.getOpposite()));
+                }
+                if (y < 3) {
+                    segments.put(side.relative(direction), treeState(direction.getOpposite()));
+                }
+            }
+        }
+        canopies.add(new Canopy(root.above(height - 1), 5, 3));
 
-        for (int branch = 0; branch < 3; branch++) {
+        // Broad lower boughs with ascending ends and smaller secondary branches.
+        for (int branch = 0; branch < 4; branch++) {
             Direction direction = DIRECTIONS[(firstDirection + branch) % DIRECTIONS.length];
-            BlockPos joint = root.above(height - 5 + branch);
-            BlockPos elbow = joint.relative(direction, 2);
-            segments.put(joint.relative(direction), treeState(direction.getOpposite()));
-            segments.put(elbow, treeState(direction.getOpposite()));
-            segments.put(elbow.above(), treeState(Direction.DOWN));
-            segments.put(elbow.above(2), treeState(Direction.DOWN));
-            tips.add(elbow.above(2));
+            BlockPos joint = root.above(height / 2 + branch % 2);
+            BlockPos tip = growBranch(segments, joint, direction, 6 + branch % 2, 3);
+            canopies.add(new Canopy(tip, 4, 2));
+
+            Direction forkDirection = branch % 2 == 0 ? direction.getClockWise() : direction.getCounterClockWise();
+            BlockPos fork = growBranch(segments, tip.below(2), forkDirection, 3, 1);
+            canopies.add(new Canopy(fork, 3, 2));
+
+            BlockPos upperJoint = root.above(height - 6 - branch % 2);
+            BlockPos upperTip = growBranch(segments, upperJoint, direction, 4, 2);
+            canopies.add(new Canopy(upperTip, 3, 2));
         }
 
         for (BlockPos target : segments.keySet()) {
@@ -132,7 +150,56 @@ public final class TreeCactusBlock extends CactusBlock implements BonemealableBl
                 return null;
             }
         }
-        return new GrowthPlan(segments, tips);
+        return new GrowthPlan(segments, canopies);
+    }
+
+    private BlockPos growBranch(Map<BlockPos, BlockState> segments, BlockPos joint, Direction direction, int reach, int rise) {
+        BlockPos cursor = joint;
+        for (int step = 1; step <= reach; step++) {
+            cursor = cursor.relative(direction);
+            segments.putIfAbsent(cursor, treeState(direction.getOpposite()));
+            if (step % 2 == 0) {
+                cursor = cursor.above();
+                segments.putIfAbsent(cursor, treeState(Direction.DOWN));
+            }
+        }
+        for (int step = 0; step < rise; step++) {
+            cursor = cursor.above();
+            segments.putIfAbsent(cursor, treeState(Direction.DOWN));
+        }
+        return cursor;
+    }
+
+    private static void growCanopy(ServerLevel level, Canopy canopy) {
+        BlockState acacia = Blocks.ACACIA_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true);
+        BlockState azalea = Blocks.AZALEA_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true);
+        BlockState flowering = Blocks.FLOWERING_AZALEA_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true);
+        int radius = canopy.radius();
+        int depth = canopy.depth();
+        for (int y = -depth; y <= depth; y++) {
+            for (int x = -radius; x <= radius; x++) {
+                for (int z = -radius; z <= radius; z++) {
+                    BlockPos target = canopy.tip().offset(x, y, z);
+                    double distance = (x * x + z * z) / (double)(radius * radius)
+                        + y * y / (double)(depth * depth);
+                    int variation = Math.floorMod((int)target.asLong() ^ target.getY() * 37 ^ target.getZ() * 17, 11);
+                    // Irregular edges and flowering upper surfaces give each crown texture.
+                    if (distance > 1.0 || distance > 0.78 && variation < 3) {
+                        continue;
+                    }
+                    BlockState leaves = y >= 0 && variation < 4 ? flowering : variation < 7 ? azalea : acacia;
+                    placeInAir(level, target, leaves);
+                }
+            }
+        }
+        // A few tapered sprays hang beneath the outer foliage.
+        for (Direction direction : DIRECTIONS) {
+            BlockPos edge = canopy.tip().relative(direction, radius - 1).below();
+            placeInAir(level, edge.below(), acacia);
+            if (Math.floorMod(edge.getX() + edge.getZ(), 2) == 0) {
+                placeInAir(level, edge.below(2), azalea);
+            }
+        }
     }
 
     private boolean isOrdinaryCactus(BlockState state) {
@@ -149,6 +216,9 @@ public final class TreeCactusBlock extends CactusBlock implements BonemealableBl
         }
     }
 
-    private record GrowthPlan(Map<BlockPos, BlockState> segments, List<BlockPos> tips) {
+    private record Canopy(BlockPos tip, int radius, int depth) {
+    }
+
+    private record GrowthPlan(Map<BlockPos, BlockState> segments, List<Canopy> canopies) {
     }
 }
