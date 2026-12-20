@@ -99,7 +99,7 @@ tasks.register('runclient', JavaExec) {
     var runFolder = file('run')
 
     workingDir runFolder
-    args '--gameDir', '.'
+    args '--gameDir', runFolder.absolutePath
     args '--version', minecraft_version
     args '--assetsDir', runFolder.relativePath(assetsFolder)
     args '--accessToken', '0'
@@ -245,4 +245,51 @@ tasks.register('prepareTreeCactus') {
 
 tasks.named('compileJava') {
     dependsOn tasks.named('prepareTreeCactus')
+}
+
+// Fabric uses the original game bytecode for its mixins. Overlay our modified
+// cactus registration and implementation onto the local Minecraft client jar.
+def vanillaClientJar = project(':mcp').file('build/mcp/downloadClient/client.jar')
+def fabricClientJar = tasks.register('fabricClientJar', Jar) {
+    dependsOn tasks.named('compileJava')
+    archiveFileName = 'minecraft-26.4-cactus-fabric.jar'
+    destinationDirectory = layout.buildDirectory.dir('fabric-client')
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from(sourceSets.main.output) {
+        include 'net/minecraft/world/level/block/Blocks.class'
+        include 'net/minecraft/world/level/block/Blocks$*.class'
+        include 'net/minecraft/world/level/block/TreeCactusBlock*.class'
+    }
+    from({ zipTree(vanillaClientJar) }) {
+        exclude 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA'
+    }
+}
+
+configurations {
+    fabricRuntime
+}
+
+repositories {
+    maven { url = 'https://maven.fabricmc.net/' }
+}
+
+dependencies {
+    fabricRuntime 'net.fabricmc:fabric-loader:0.20.1'
+    fabricRuntime 'net.fabricmc:sponge-mixin:0.17.5+mixin.0.8.7'
+    fabricRuntime 'org.ow2.asm:asm:9.10.1'
+    fabricRuntime 'org.ow2.asm:asm-analysis:9.10.1'
+    fabricRuntime 'org.ow2.asm:asm-commons:9.10.1'
+    fabricRuntime 'org.ow2.asm:asm-tree:9.10.1'
+    fabricRuntime 'org.ow2.asm:asm-util:9.10.1'
+}
+
+tasks.named('runclient', JavaExec) {
+    dependsOn fabricClientJar
+    mainClass = 'net.fabricmc.loader.impl.launch.knot.KnotClient'
+    def versionMetadata = new groovy.json.JsonSlurper().parse(project(':mcp').file('build/mcp/downloadJson/version.json'))
+    def vanillaLibraries = versionMetadata.libraries.collect { library ->
+        new File(library.downloads.artifact.path).name
+    } as Set
+    classpath = files(fabricClientJar.flatMap { it.archiveFile }) + configurations.fabricRuntime +
+        sourceSets.main.runtimeClasspath.filter { vanillaLibraries.contains(it.name) }
 }
