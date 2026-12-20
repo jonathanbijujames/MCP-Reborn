@@ -1,9 +1,11 @@
 package net.minecraft.world.level.block;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -22,6 +24,8 @@ public final class TreeCactusBlock extends CactusBlock implements BonemealableBl
     private static final Direction[] DIRECTIONS = {
         Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST
     };
+    private static final int TRUNK_STAGE = 1;
+    private static final int BRANCH_STAGE = 2;
 
     public TreeCactusBlock(Properties properties) {
         super(properties);
@@ -55,7 +59,7 @@ public final class TreeCactusBlock extends CactusBlock implements BonemealableBl
 
     @Override
     public boolean isValidBonemealTarget(LevelReader level, BlockPos pos, BlockState state, BonemealSource source) {
-        return !state.getValue(TREE) && createGrowthPlan(level, pos) != null;
+        return createGrowthPlan(level, pos) != null;
     }
 
     @Override
@@ -71,8 +75,18 @@ public final class TreeCactusBlock extends CactusBlock implements BonemealableBl
         }
 
         // The insertion order places the trunk and each arm from its support outward.
+        int placed = 0;
         for (Map.Entry<BlockPos, BlockState> segment : plan.segments().entrySet()) {
+            if (plan.stage() == TRUNK_STAGE && placed == plan.trunkSize()) {
+                break;
+            }
             level.setBlockAndUpdate(segment.getKey(), segment.getValue());
+            placed++;
+        }
+
+        if (plan.stage() <= BRANCH_STAGE) {
+            level.setBlockAndUpdate(plan.root(), treeState(Direction.DOWN).setValue(AGE, plan.stage()));
+            return;
         }
 
         for (Canopy canopy : plan.canopies()) {
@@ -84,20 +98,25 @@ public final class TreeCactusBlock extends CactusBlock implements BonemealableBl
     }
 
     private GrowthPlan createGrowthPlan(LevelReader level, BlockPos pos) {
-        BlockPos root = pos;
-        while (isOrdinaryCactus(level.getBlockState(root.below()))) {
-            root = root.below();
-        }
-        if (!level.getBlockState(root.below()).is(BlockTags.SUPPORTS_CACTUS)) {
+        BlockPos root = findRoot(level, pos);
+        if (root == null) {
             return null;
         }
 
+        BlockState rootState = level.getBlockState(root);
+        boolean growingTree = rootState.getValue(TREE);
+        // AGE is unused by grown tree segments. On the root, 1 and 2 preserve progress
+        // between applications and across saves; 0 is a finished or legacy tree.
+        int stage = growingTree ? rootState.getValue(AGE) + 1 : TRUNK_STAGE;
+        if (growingTree && (stage < BRANCH_STAGE || stage > BRANCH_STAGE + 1)) {
+            return null;
+        }
         int oldHeight = 0;
-        while (isOrdinaryCactus(level.getBlockState(root.above(oldHeight)))) {
+        while (isTrunk(level.getBlockState(root.above(oldHeight)), growingTree)) {
             oldHeight++;
         }
 
-        int height = Math.max(oldHeight + 2, 20 + Math.floorMod(root.getX() + root.getZ(), 5));
+        int height = Math.max(oldHeight + (growingTree ? 0 : 2), 20 + Math.floorMod(root.getX() + root.getZ(), 5));
         int firstDirection = Math.floorMod(root.getX() * 31 + root.getZ(), DIRECTIONS.length);
         Map<BlockPos, BlockState> segments = new LinkedHashMap<>();
         List<Canopy> canopies = new ArrayList<>();
@@ -120,6 +139,7 @@ public final class TreeCactusBlock extends CactusBlock implements BonemealableBl
                 }
             }
         }
+        int trunkSize = segments.size();
         canopies.add(new Canopy(root.above(height - 1), 5, 3));
 
         // Broad lower boughs with ascending ends and smaller secondary branches.
@@ -145,12 +165,41 @@ public final class TreeCactusBlock extends CactusBlock implements BonemealableBl
             BlockState existing = level.getBlockState(target);
             boolean existingTrunk = target.getX() == root.getX() && target.getZ() == root.getZ()
                 && isOrdinaryCactus(existing);
+            boolean existingTreeSegment = growingTree && existing.is(this) && existing.getValue(TREE)
+                && existing.getValue(PARENT) == segments.get(target).getValue(PARENT);
             boolean oldFlower = target.equals(root.above(oldHeight)) && existing.is(Blocks.CACTUS_FLOWER);
-            if (!existing.isAir() && !existingTrunk && !oldFlower) {
+            if (!existing.isAir() && !existingTrunk && !existingTreeSegment && !oldFlower) {
                 return null;
             }
         }
-        return new GrowthPlan(segments, canopies);
+        return new GrowthPlan(root, stage, trunkSize, segments, canopies);
+    }
+
+    private BlockPos findRoot(LevelReader level, BlockPos pos) {
+        Set<BlockPos> visited = new HashSet<>();
+        BlockPos cursor = pos;
+        while (level.isInsideBuildHeight(cursor) && level.hasChunkAt(cursor) && visited.add(cursor)) {
+            BlockState segment = level.getBlockState(cursor);
+            if (!segment.is(this)) {
+                return null;
+            }
+            Direction parent = segment.getValue(TREE) ? segment.getValue(PARENT) : Direction.DOWN;
+            BlockPos next = cursor.relative(parent);
+            if (!level.hasChunkAt(next)) {
+                return null;
+            }
+            BlockState support = level.getBlockState(next);
+            if (parent == Direction.DOWN && support.is(BlockTags.SUPPORTS_CACTUS) && !support.is(this)) {
+                return cursor;
+            }
+            cursor = next;
+        }
+        return null;
+    }
+
+    private boolean isTrunk(BlockState state, boolean growingTree) {
+        return state.is(this) && state.getValue(TREE) == growingTree
+            && (!growingTree || state.getValue(PARENT) == Direction.DOWN);
     }
 
     private BlockPos growBranch(Map<BlockPos, BlockState> segments, BlockPos joint, Direction direction, int reach, int rise) {
@@ -219,6 +268,6 @@ public final class TreeCactusBlock extends CactusBlock implements BonemealableBl
     private record Canopy(BlockPos tip, int radius, int depth) {
     }
 
-    private record GrowthPlan(Map<BlockPos, BlockState> segments, List<Canopy> canopies) {
+    private record GrowthPlan(BlockPos root, int stage, int trunkSize, Map<BlockPos, BlockState> segments, List<Canopy> canopies) {
     }
 }
