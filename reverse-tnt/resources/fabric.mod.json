@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "reverse_tnt",
+  "name": "Reverse TNT",
+  "version": "1.0.0",
+  "environment": "*",
+  "entrypoints": { "main": ["reverse.ReverseTnt"] },
+  "mixins": ["reverse-tnt.mixins.json"],
+  "depends": {
+    "minecraft": "26.4",
+    "fabricloader": ">=0.20.1",
+    "fabric-creative-tab-api-v1": "*"
+  }
+}

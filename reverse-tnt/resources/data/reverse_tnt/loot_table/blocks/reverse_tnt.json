@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:block",
+  "pools": [{
+    "rolls": 1,
+    "condition": {
+      "type": "minecraft:match_block",
+      "blocks": "reverse_tnt:reverse_tnt",
+      "state": { "unstable": "false" }
+    },
+    "entries": [{ "type": "minecraft:item", "name": "reverse_tnt:reverse_tnt" }]
+  }]
+}

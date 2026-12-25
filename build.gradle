@@ -293,3 +293,5 @@ tasks.named('runclient', JavaExec) {
     classpath = files(fabricClientJar.flatMap { it.archiveFile }) + configurations.fabricRuntime +
         sourceSets.main.runtimeClasspath.filter { vanillaLibraries.contains(it.name) }
 }
+
+apply from: 'reverse-tnt/mod.gradle'

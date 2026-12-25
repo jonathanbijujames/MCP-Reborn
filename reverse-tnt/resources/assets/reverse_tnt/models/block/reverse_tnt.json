@@ -1,0 +1,8 @@
+{
+  "parent": "minecraft:block/cube_bottom_top",
+  "textures": {
+    "side": "reverse_tnt:block/event_horizon",
+    "top": "reverse_tnt:block/vortex",
+    "bottom": "reverse_tnt:block/vortex"
+  }
+}

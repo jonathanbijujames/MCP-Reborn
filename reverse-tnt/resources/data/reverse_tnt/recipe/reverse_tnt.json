@@ -1,0 +1,5 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": ["minecraft:tnt", "minecraft:ender_pearl", "minecraft:obsidian"],
+  "result": { "id": "reverse_tnt:reverse_tnt" }
+}

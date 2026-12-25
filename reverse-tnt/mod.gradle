@@ -1,0 +1,37 @@
+// Compile against the original game so the mod also works outside the MCP client.
+def localApi = fileTree('run/mods') { include 'fabric-api-*.jar' }
+def fabricApi = configurations.create('reverseTntApi') { transitive = false }
+if (localApi.empty) {
+    dependencies.add('reverseTntApi', 'net.fabricmc.fabric-api:fabric-api:0.169.4+26.4')
+} else {
+    dependencies.add('reverseTntApi', files(localApi))
+}
+
+def apiModules = tasks.register('extractReverseTntApi', Sync) {
+    from({ zipTree(fabricApi.singleFile) }) {
+        include 'META-INF/jars/fabric-api-base-*.jar', 'META-INF/jars/fabric-creative-tab-api-*.jar'
+    }
+    into layout.buildDirectory.dir('reverse-api')
+}
+
+sourceSets {
+    reverseTnt {
+        java.srcDir 'reverse-tnt/java'
+        resources.srcDir 'reverse-tnt/resources'
+        compileClasspath = files(project(':mcp').file('build/mcp/downloadClient/client.jar')) +
+            configurations.fabricRuntime + sourceSets.main.compileClasspath +
+            files(apiModules).asFileTree.matching { include '**/*.jar' }
+    }
+}
+
+def reverseJar = tasks.register('reverseTntJar', Jar) {
+    archiveFileName = 'reverse-tnt-26.4.jar'
+    from sourceSets.reverseTnt.output
+}
+
+tasks.named('runclient', JavaExec) {
+    dependsOn reverseJar
+    def mods = files(reverseJar)
+    if (localApi.empty) mods += fabricApi
+    systemProperty 'fabric.addMods', mods.asPath
+}
