@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Display;
@@ -26,11 +27,14 @@ public final class Vortex {
     private static final int RANGE = 10;
     private static final int FLIGHT = 8;
     private static final int BLOCK_LIMIT = 128;
+    private static final int CHAIN_DELAY = 6;
+    private static final int CORE_RADIUS = 3;
     private static final List<BlockPos> OFFSETS = sphere();
     private final Vec3 center;
     private final BlockPos origin;
     private final AABB bounds;
     private int cursor;
+    private int chainCursor;
     private int consumed;
 
     public Vortex(PrimedTnt tnt) {
@@ -53,16 +57,26 @@ public final class Vortex {
         if (remaining == DURATION - 1 || remaining == 4) {
             level.playSound(null, origin, SoundEvents.BEACON_DEACTIVATE, SoundSource.BLOCKS, 1.4F, remaining == 4 ? 0.6F : 1.6F);
         }
+        if (remaining <= DURATION - CHAIN_DELAY && chainCursor < OFFSETS.size()) {
+            primeNearby(level);
+        }
         if (remaining > FLIGHT + 3 && remaining < DURATION - 4 && consumed < BLOCK_LIMIT && cursor < OFFSETS.size()) {
             absorbBlocks(level);
         }
-        if (remaining < 4) return;
-
         for (LivingEntity mob : level.getEntitiesOfClass(LivingEntity.class, bounds)) {
-            if (!mob.isAlive() || mob.isSpectator() || mob instanceof Player player && player.isCreative()) continue;
+            if (!mob.isAlive() || mob.isSpectator()) continue;
             Vec3 delta = center.subtract(mob.getBoundingBox().getCenter());
             double distance = delta.length();
             if (distance >= RANGE) continue;
+            if (remaining <= 4) {
+                if (mob instanceof ServerPlayer player && distance <= CORE_RADIUS) {
+                    player.stopRiding();
+                    player.setDeltaMovement(Vec3.ZERO);
+                    player.teleportTo(center.x, level.getMinY() - 65, center.z);
+                    player.syncVelocity = true;
+                }
+                continue;
+            }
 
             // Steer toward a capped velocity and brake near the core to avoid slingshotting.
             double speed = Math.min(distance * 0.38, 1.05 - 0.065 * distance);
@@ -70,6 +84,20 @@ public final class Vortex {
             mob.setDeltaMovement(mob.getDeltaMovement().lerp(desired, 0.42));
             mob.needsSync = true;
             if (mob instanceof Player) mob.syncVelocity = true;
+        }
+    }
+
+    // Scan independently of debris limits so a solid wall cannot stop the chain.
+    // Each newly primed charge starts its own delayed sweep on the server.
+    private void primeNearby(ServerLevel level) {
+        int primed = 0;
+        for (int checks = 0; checks < 32 && primed < 3 && chainCursor < OFFSETS.size(); checks++) {
+            BlockPos pos = origin.offset(OFFSETS.get(chainCursor++));
+            if (!level.isLoaded(pos) || !level.getBlockState(pos).is(ReverseTnt.BLOCK)) continue;
+            if (TntBlock.prime(level, pos)) {
+                level.removeBlock(pos, false);
+                primed++;
+            }
         }
     }
 
